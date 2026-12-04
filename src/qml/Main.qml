@@ -208,20 +208,6 @@ Item {
     }
     readonly property bool resyncShown: ready && resyncOffered(nodeState, st.dataCorrupt) && !backend.busy
 
-    // The views' QML path, which bitcoin_wallet_ui still asks on, until 0.5.
-    // Through intents_module, BitcoindBackend::deliver answers instead.
-    Connections {
-        target: (typeof logos !== "undefined") ? logos : null
-        ignoreUnknownSignals: true
-        function onIntentRequested(requestId, intent, params, requesterName) {
-            if (intent !== "bitcoin.node.configure") return
-            var n = params && params.network ? String(params.network) : ""
-            if (n !== "" && root.networks.indexOf(n) < 0) { logos.respond(requestId, false, ({}), "bad_request"); return }
-            if (n !== "" && root.stopped) backend.selectNetwork(n)
-            logos.respond(requestId, true, ({}), "")
-        }
-    }
-
     // The facts' labels share one column, so their values line up: as wide as the longest label
     // where the card has room, never narrower than the short ones, which then wrap the long.
     readonly property real factLabelWidth: Math.ceil(Math.max(peersLabel.implicitWidth,
