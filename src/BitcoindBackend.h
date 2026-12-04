@@ -21,6 +21,11 @@ public:
     void resync() override;
     void refresh() override;
 
+    // intents_module's delivery of bitcoin.node.configure; the generated glue
+    // lets no one else call it.
+    QString deliver(const QString& dispatch, const QString& intent,
+                    const QString& paramsJson, const QString& requester);
+
 protected:
     void onContextReady() override;
 
@@ -29,6 +34,7 @@ private:
     void loadConfig();
     void applyStatus(QVariantMap st);
     void startNetwork();
+    void configure(const QString& dispatch, const QString& network);
 
     QTimer* m_poll = nullptr;
     QTimer* m_stopClock = nullptr;

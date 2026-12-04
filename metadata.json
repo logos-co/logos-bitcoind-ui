@@ -14,6 +14,9 @@
   "dependencies": [
     { "name": "bitcoind_module", "version": "~0.2.0" }
   ],
+  "interface_dependencies": [
+    { "name": "intents", "file": "contracts/intents.lidl", "input": "logos-intents-module" }
+  ],
   "provides": [
     { "intent": "bitcoin.node.configure",
       "params": [ { "name": "network", "type": "string", "required": false,

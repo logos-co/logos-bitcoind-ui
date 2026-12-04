@@ -207,6 +207,8 @@ Item {
     }
     readonly property bool resyncShown: ready && resyncOffered(nodeState, st.dataCorrupt) && !backend.busy
 
+    // The views' QML path, which bitcoin_wallet_ui still asks on, until 0.5.
+    // Through intents_module, BitcoindBackend::deliver answers instead.
     Connections {
         target: (typeof logos !== "undefined") ? logos : null
         ignoreUnknownSignals: true
