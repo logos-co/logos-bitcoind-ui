@@ -84,8 +84,10 @@ checks that the backend module takes deliveries and that its `metadata.json` pro
 ## UI tests
 
 `nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a core module
-(`backend-module.mjs`), and `bitcoin.node.configure` goes through `intents_module`
-(`intents.mjs`). `LOGOS_BASECAMP_DEV=<logos-basecamp-dev>` skips building Basecamp.
+(`backend-module.mjs`), `bitcoin.node.configure` goes through `intents_module` (`intents.mjs`),
+and at a phone's width nothing on the page passes the view's or its card's edge, with a running
+regtest node and every notice shown, and the dialogs and the network dropdown are bottom sheets
+(`narrow-width.mjs`). `LOGOS_BASECAMP_DEV=<logos-basecamp-dev>` skips building Basecamp.
 
 ## Checks
 
