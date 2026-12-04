@@ -1,6 +1,6 @@
 #pragma once
 
-#include "logos_ui_plugin_context.h"
+#include "logos_module_context.h"
 #include "rep_BitcoindBackend_source.h"
 
 #include <QElapsedTimer>
@@ -9,7 +9,7 @@
 
 // Every bitcoind_module call is made here; the QML renders. The event carries state changes
 // at once; the poll carries blocks and peers, which move without one.
-class BitcoindBackend : public BitcoindBackendSimpleSource, public LogosUiPluginContext {
+class BitcoindBackend : public BitcoindBackendSimpleSource, public LogosModuleContext {
     Q_OBJECT
 public:
     explicit BitcoindBackend(QObject* parent = nullptr);
@@ -21,6 +21,11 @@ public:
     void resync() override;
     void refresh() override;
 
+    // intents_module's delivery of bitcoin.node.configure; the generated glue
+    // lets no one else call it.
+    QString deliver(const QString& dispatch, const QString& intent,
+                    const QString& paramsJson, const QString& requester);
+
 protected:
     void onContextReady() override;
 
@@ -29,6 +34,7 @@ private:
     void loadConfig();
     void applyStatus(QVariantMap st);
     void startNetwork();
+    void configure(const QString& dispatch, const QString& network);
 
     QTimer* m_poll = nullptr;
     QTimer* m_stopClock = nullptr;

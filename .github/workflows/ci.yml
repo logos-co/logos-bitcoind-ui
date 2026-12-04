@@ -5,7 +5,8 @@ name: CI
 # proves nothing about QML: a bad import or a mistyped Theme token takes the view down at runtime.
 #
 # The design system is not a flake input (the host links it), but its source decides whether
-# `import Logos.Controls` resolves, so it is checked out at the revision the builder pins.
+# `import Logos.Controls` resolves, so it is checked out twice: at the revision Basecamp master
+# ships, and at Basecamp 0.4.0's (b632215), the oldest Basecamp the view supports.
 
 on:
   pull_request:
@@ -71,23 +72,31 @@ jobs:
           echo "NO_SECRET_PROP"
 
   qml:
-    name: qmllint + construct + states
+    name: qmllint + construct + states (design system ${{ matrix.ds }})
     environment: ${{ github.ref == 'refs/heads/master' && 'public-cache' || '' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Basecamp master's, and Basecamp 0.4.0's, the oldest Basecamp the view supports.
+        ds: [basecamp-master, b632215a4d0574bbe98ce901d423709daf1de404]
     steps:
       - uses: actions/checkout@v4
         with:
           path: logos-bitcoind-ui
 
-      - name: Find the design-system and logos-nix revisions the builder pins
+      - name: Find the design-system revision and the logos-nix the builder pins
         id: ds
         working-directory: logos-bitcoind-ui
         shell: bash
         run: |
           set -euo pipefail
-          rev=$(jq -r '.nodes as $n | ($n[.root].inputs["logos-module-builder"]) as $b
-                       | $n[$n[$b].inputs["logos-design-system"]].locked.rev' flake.lock)
-          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no design-system pin in flake.lock ($rev)"; exit 1; }
+          rev=${{ matrix.ds }}
+          if [ "$rev" = basecamp-master ]; then
+            rev=$(curl -fsSL https://raw.githubusercontent.com/logos-co/logos-basecamp/master/flake.lock \
+                  | jq -r '.nodes as $n | $n[$n[.root].inputs["logos-design-system"]].locked.rev')
+          fi
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no design-system revision ($rev)"; exit 1; }
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
           # Qt comes from the logos-nix the builder pins, as in the build; never the runner's nixpkgs.
           nix=$(jq -r '.nodes as $n | ($n[.root].inputs["logos-module-builder"]) as $b

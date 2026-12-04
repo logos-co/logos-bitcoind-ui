@@ -62,10 +62,32 @@ nix build .#lgx
 The view polls `status()` and the log tail every 2 s, and applies `bitcoindStateChanged` as it
 arrives: the event marks state changes, while blocks and peers move between them.
 
+## Backend
+
+The backend (`BitcoindBackend`, `src/BitcoindBackend.rep`) runs as the core module
+`bitcoind_ui_backend` (`"backend": "module"`), loaded when the app opens and callable only by
+its view and `intents_module`. It keeps nothing on disk: the node's data and settings are
+`bitcoind_module`'s.
+
 ## Intents
 
 The app **provides** `bitcoin.node.configure` (handoff). A request may carry
-`{"network": "mainnet"}`; if the node is stopped the view switches to that network.
+`{"network": "mainnet"}`; if the node is stopped the view switches to that network. A
+network it doesn't know is a `bad_request`.
+
+Through `intents_module` the backend answers it (`BitcoindBackend::deliver`). Until 0.5 the view
+also answers it on Basecamp's QML path, which apps' views ask on: `bitcoin_wallet_ui` does.
+`tests/intents.mjs` asks from another app's backend, `tests/fixtures/node_configure_requester`,
+which `nix run .#ui-tests` installs beside this app. `nix flake check` (`checks.<system>.intent-provider`)
+checks that the backend module takes deliveries and that its `metadata.json` provides the hand-off.
+
+## UI tests
+
+`nix run .#ui-tests` runs `tests/*.mjs` in Basecamp: the backend loads as a core module
+(`backend-module.mjs`), `bitcoin.node.configure` goes through `intents_module` (`intents.mjs`),
+and at a phone's width nothing on the page passes the view's or its card's edge, with a running
+regtest node and every notice shown, and the dialogs and the network dropdown are bottom sheets
+(`narrow-width.mjs`). `LOGOS_BASECAMP_DEV=<logos-basecamp-dev>` skips building Basecamp.
 
 ## Checks
 
@@ -75,6 +97,9 @@ QT_QPA_PLATFORM=offscreen qml -I <qt qml> -I <logos-design-system>/src/qml ci/co
 QT_QPA_PLATFORM=offscreen qml -I <qt qml> -I <logos-design-system>/src/qml ci/states.qml      # STATES-OK
 doctests/run.sh    # Basecamp's standalone mode, a regtest node, offline
 ```
+
+CI runs the three QML checks twice: against the design system Basecamp master ships, and
+against Basecamp 0.4.0's (b632215), the oldest Basecamp the view supports.
 
 `ci/states.qml` drives the pure `syncState`/`syncLabel` through every status a live node will
 not hold on demand, and the private-sends functions through every `privateSends` mode, the

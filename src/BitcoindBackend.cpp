@@ -2,6 +2,7 @@
 
 #include "logos_sdk.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -15,6 +16,14 @@ constexpr int kStartTimeoutMs = 30000;
 // stop() writes the cache first: seconds at the tip, longer mid-sync with a large cache.
 constexpr int kStopTimeoutMs = 180000;
 constexpr int kLogLines = 80;
+constexpr int kIntentCallMs = 10000;
+const QString kConfigureIntent = QStringLiteral("bitcoin.node.configure");
+const QStringList kNetworks = {QStringLiteral("mainnet"), QStringLiteral("testnet4"),
+                               QStringLiteral("signet"), QStringLiteral("regtest")};
+
+bool isStopped(const QString& s) {
+    return s == QLatin1String("stopped") || s == QLatin1String("failed") || s == QLatin1String("unavailable");
+}
 
 QString toJson(const QVariantMap& m) {
     return QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(m)).toJson(QJsonDocument::Compact));
@@ -46,7 +55,7 @@ QString compactLog(const QString& raw) {
 
 BitcoindBackend::BitcoindBackend(QObject* parent) : BitcoindBackendSimpleSource(parent) {
     setNetwork(QStringLiteral("signet"));
-    setNetworksJson(QStringLiteral("[\"mainnet\",\"testnet4\",\"signet\",\"regtest\"]"));
+    setNetworksJson(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(kNetworks)).toJson(QJsonDocument::Compact)));
 }
 
 void BitcoindBackend::onContextReady() {
@@ -182,4 +191,24 @@ void BitcoindBackend::stop() {
 void BitcoindBackend::refresh() {
     loadConfig();
     poll();
+}
+
+// A hand-off: Basecamp has raised the app, so take it and answer once this returns.
+QString BitcoindBackend::deliver(const QString& dispatch, const QString& intent,
+                                 const QString& paramsJson, const QString&) {
+    if (intent != kConfigureIntent || !isContextReady()) return QStringLiteral("{\"ok\":false}");
+    const QString network = QJsonDocument::fromJson(paramsJson.toUtf8()).object()
+                                .value(QStringLiteral("network")).toString();
+    QMetaObject::invokeMethod(this, [this, dispatch, network] { configure(dispatch, network); },
+                              Qt::QueuedConnection);
+    return QStringLiteral("{\"ok\":true}");
+}
+
+// The network asked for is shown if the node is stopped, as the network picker is.
+void BitcoindBackend::configure(const QString& dispatch, const QString& network) {
+    const bool known = network.isEmpty() || kNetworks.contains(network);
+    if (known && !network.isEmpty() && isStopped(state())) selectNetwork(network);
+    modules().bind_intents(QStringLiteral("intents_module"))
+        .respondAsync(dispatch, known, QStringLiteral("{}"), known ? QString() : QStringLiteral("bad_request"),
+                      [](const QString&) {}, Timeout(kIntentCallMs));
 }

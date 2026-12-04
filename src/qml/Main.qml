@@ -3,6 +3,7 @@ import QtQuick.Layouts
 
 import Logos.Theme
 import Logos.Controls
+import Logos.Layouts
 
 Item {
     id: root
@@ -207,6 +208,8 @@ Item {
     }
     readonly property bool resyncShown: ready && resyncOffered(nodeState, st.dataCorrupt) && !backend.busy
 
+    // The views' QML path, which bitcoin_wallet_ui still asks on, until 0.5.
+    // Through intents_module, BitcoindBackend::deliver answers instead.
     Connections {
         target: (typeof logos !== "undefined") ? logos : null
         ignoreUnknownSignals: true
@@ -219,33 +222,54 @@ Item {
         }
     }
 
+    // The facts' labels share one column, so their values line up: as wide as the longest label
+    // where the card has room, never narrower than the short ones, which then wrap the long.
+    readonly property real factLabelWidth: Math.ceil(Math.max(peersLabel.implicitWidth,
+                                                              Math.min(openLabel.implicitWidth, 0.4 * nodeCard.availableWidth)))
+
     Rectangle { anchors.fill: parent; color: Theme.palette.background }
 
     LogosScrollView {
         anchors.fill: parent
-        anchors.margins: 20
+        anchors.margins: Theme.pageMargin(root.width)
 
         ColumnLayout {
-            width: root.width - 40
-            spacing: 16
+            width: root.width - 2 * Theme.pageMargin(root.width)
+            spacing: Theme.spacing.large
 
-            RowLayout {
+            // The network goes under the title where the line is short of room.
+            LogosItemLayout {
+                id: header
                 Layout.fillWidth: true
-                spacing: 12
-                LogosText { text: "Bitcoin node"; font.pixelSize: 22; font.weight: Theme.typography.weightBold }
-                LogosBadge { objectName: "stateBadge"; text: root.nodeState || "checking"; color: root.stateColour(root.nodeState) }
-                Item { Layout.fillWidth: true }
-                LogosText { text: "Network"; color: Theme.palette.textTertiary }
-                LogosComboBox {
-                    objectName: "networkCombo"
-                    model: root.networks
-                    enabled: root.ready && root.stopped && !backend.busy
-                    currentIndex: Math.max(0, root.networks.indexOf(root.net))
-                    onActivated: function(index) { backend.selectNetwork(root.networks[index]) }
+                minimumContentWidth: titleRow.implicitWidth
+
+                RowLayout {
+                    id: titleRow
+                    spacing: Theme.spacing.medium
+                    LogosText {
+                        text: "Bitcoin node"
+                        font.pixelSize: Theme.typography.panelTitleText
+                        font.weight: Theme.typography.weightBold
+                    }
+                    LogosBadge { objectName: "stateBadge"; text: root.nodeState || "checking"; color: root.stateColour(root.nodeState) }
+                    Item { Layout.fillWidth: true }
                 }
+
+                meta: [
+                    LogosText { text: "Network"; color: Theme.palette.textTertiary },
+                    LogosComboBox {
+                        id: networkCombo
+                        objectName: "networkCombo"
+                        model: root.networks
+                        enabled: root.ready && root.stopped && !backend.busy
+                        currentIndex: Math.max(0, root.networks.indexOf(root.net))
+                        onActivated: function(index) { backend.selectNetwork(root.networks[index]) }
+                    }
+                ]
             }
 
             LogosFrame {
+                id: nodeCard
                 Layout.fillWidth: true
                 backgroundColor: Theme.palette.surfaceRaised
                 borderColor: Theme.palette.borderSecondary
@@ -253,13 +277,15 @@ Item {
                 padding: Theme.spacing.large
 
                 contentItem: ColumnLayout {
-                    spacing: 10
+                    spacing: Theme.spacing.medium
 
-                    RowLayout {
+                    // How far the node has got, and the sync's word under it where it doesn't fit.
+                    LogosItemLayout {
                         Layout.fillWidth: true
                         LogosText {
                             objectName: "heightText"
                             textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
                             font.weight: Theme.typography.weightBold
                             text: root.running ? "Block " + root.fmtNum(root.blocks)
                                                  + (root.headers > root.blocks ? " of " + root.fmtNum(root.headers) : "")
@@ -268,19 +294,21 @@ Item {
                                   : root.nodeState === "stopping" ? "Stopping…"
                                   : root.nodeState === "" ? "Checking…" : "Not running"
                         }
-                        Item { Layout.fillWidth: true }
-                        LogosText {
-                            objectName: "syncText"
-                            textFormat: Text.PlainText
-                            color: root.trouble ? Theme.palette.warning : Theme.palette.textTertiary
-                            text: root.syncLabel(root.sync, root.tipAgeSecs)
-                        }
-                        LogosText {
-                            objectName: "syncPercent"
-                            visible: root.sync === "syncing" && root.percent >= 0
-                            textFormat: Text.PlainText
-                            text: (Math.floor(root.percent * 10) / 10) + "%"
-                        }
+                        meta: [
+                            LogosText {
+                                objectName: "syncText"
+                                visible: text !== ""
+                                textFormat: Text.PlainText
+                                color: root.trouble ? Theme.palette.warning : Theme.palette.textTertiary
+                                text: root.syncLabel(root.sync, root.tipAgeSecs)
+                            },
+                            LogosText {
+                                objectName: "syncPercent"
+                                visible: root.sync === "syncing" && root.percent >= 0
+                                textFormat: Text.PlainText
+                                text: (Math.floor(root.percent * 10) / 10) + "%"
+                            }
+                        ]
                     }
 
                     LogosProgressBar {
@@ -319,48 +347,81 @@ Item {
                               + " Mid-sync with a large cache this takes several seconds; at the tip, less than one."
                     }
 
-                    GridLayout {
+                    // Two label-value pairs a row, or one where that is all that fits.
+                    LogosCardGrid {
                         Layout.fillWidth: true
-                        columns: 4
-                        columnSpacing: 20
-                        rowSpacing: 4
-                        LogosText { text: "Outbound peers"; color: Theme.palette.textTertiary }
-                        LogosText { objectName: "peersText"; textFormat: Text.PlainText; text: root.running ? root.fmtNum(root.peersOut) : "—" }
-                        LogosText { text: "Uptime"; color: Theme.palette.textTertiary }
-                        LogosText { textFormat: Text.PlainText; text: root.running ? root.fmtUptime(root.uptime) : "—" }
-                        LogosText { text: "Last block"; color: Theme.palette.textTertiary }
-                        LogosText {
-                            objectName: "tipAgeText"
-                            textFormat: Text.PlainText
-                            text: !root.running || root.tipAgeSecs < 0 ? "—"
-                                  : root.tipAgeSecs < 120 ? root.tipAgeSecs + " s ago"
-                                  : root.tipAgeSecs < 7200 ? Math.floor(root.tipAgeSecs / 60) + " min ago"
-                                  : root.fmtBehind(root.tipAgeSecs) + " ago"
+                        maximumColumns: 2
+                        balanced: false
+                        spacing: Theme.spacing.small
+
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { id: peersLabel; Layout.preferredWidth: root.factLabelWidth; text: "Outbound peers"; color: Theme.palette.textTertiary }
+                            LogosText { objectName: "peersText"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.running ? root.fmtNum(root.peersOut) : "—" }
                         }
-                        LogosText { text: "Filter index"; color: Theme.palette.textTertiary }
-                        LogosText { objectName: "filterText"; textFormat: Text.PlainText; text: root.running ? root.fmtNum(root.num(root.st.filterIndexHeight)) : "—" }
-                        LogosText { text: "Pruned below"; color: Theme.palette.textTertiary }
-                        LogosText {
-                            textFormat: Text.PlainText
-                            text: !root.running ? "—" : root.num(root.st.pruneHeight) > 0 ? "block " + root.fmtNum(root.num(root.st.pruneHeight))
-                                  : root.num(root.st.pruneHeight) === 0 ? "nothing pruned" : "—"
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "Uptime"; color: Theme.palette.textTertiary }
+                            LogosText { Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.running ? root.fmtUptime(root.uptime) : "—" }
                         }
-                        LogosText { text: "On disk"; color: Theme.palette.textTertiary }
-                        LogosText { objectName: "sizeText"; textFormat: Text.PlainText; text: root.running ? root.fmtBytes(root.num(root.st.sizeOnDisk)) : "—" }
-                        LogosText { text: "Cache"; color: Theme.palette.textTertiary }
-                        LogosText {
-                            objectName: "cacheText"
-                            textFormat: Text.PlainText
-                            text: !root.active ? "—" : root.num(root.st.dbcacheMiB) > 0 ? root.num(root.st.dbcacheMiB) + " MiB" : "Core's default"
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "Last block"; color: Theme.palette.textTertiary }
+                            LogosText {
+                                objectName: "tipAgeText"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: !root.running || root.tipAgeSecs < 0 ? "—"
+                                      : root.tipAgeSecs < 120 ? root.tipAgeSecs + " s ago"
+                                      : root.tipAgeSecs < 7200 ? Math.floor(root.tipAgeSecs / 60) + " min ago"
+                                      : root.fmtBehind(root.tipAgeSecs) + " ago"
+                            }
                         }
-                        LogosText { text: "Version"; color: Theme.palette.textTertiary }
-                        LogosText { Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText; text: root.st.version || "—" }
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "Filter index"; color: Theme.palette.textTertiary }
+                            LogosText { objectName: "filterText"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.running ? root.fmtNum(root.num(root.st.filterIndexHeight)) : "—" }
+                        }
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "Pruned below"; color: Theme.palette.textTertiary }
+                            LogosText {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: !root.running ? "—" : root.num(root.st.pruneHeight) > 0 ? "block " + root.fmtNum(root.num(root.st.pruneHeight))
+                                      : root.num(root.st.pruneHeight) === 0 ? "nothing pruned" : "—"
+                            }
+                        }
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "On disk"; color: Theme.palette.textTertiary }
+                            LogosText { objectName: "sizeText"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: root.running ? root.fmtBytes(root.num(root.st.sizeOnDisk)) : "—" }
+                        }
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "Cache"; color: Theme.palette.textTertiary }
+                            LogosText {
+                                objectName: "cacheText"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: !root.active ? "—" : root.num(root.st.dbcacheMiB) > 0 ? root.num(root.st.dbcacheMiB) + " MiB" : "Core's default"
+                            }
+                        }
+                        RowLayout {
+                            spacing: Theme.spacing.medium
+                            LogosText { Layout.preferredWidth: root.factLabelWidth; text: "Version"; color: Theme.palette.textTertiary }
+                            LogosText { Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; text: root.st.version || "—" }
+                        }
                     }
 
+                    // The longer facts take the card's width, their labels in the same column.
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 20
-                        LogosText { text: "Data directory"; color: Theme.palette.textTertiary }
+                        spacing: Theme.spacing.medium
+                        LogosText { Layout.preferredWidth: root.factLabelWidth; Layout.alignment: Qt.AlignTop; wrapMode: Text.Wrap; text: "Data directory"; color: Theme.palette.textTertiary }
                         LogosText {
                             objectName: "dataDirText"
                             Layout.fillWidth: true
@@ -371,8 +432,8 @@ Item {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 20
-                        LogosText { text: "Open to other programs"; color: Theme.palette.textTertiary }
+                        spacing: Theme.spacing.medium
+                        LogosText { id: openLabel; Layout.preferredWidth: root.factLabelWidth; Layout.alignment: Qt.AlignTop; wrapMode: Text.Wrap; text: "Open to other programs"; color: Theme.palette.textTertiary }
                         LogosText {
                             objectName: "exposedText"
                             Layout.fillWidth: true
@@ -385,9 +446,9 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 20
+                        spacing: Theme.spacing.medium
                         visible: root.sendsReported
-                        LogosText { text: "Your transactions"; color: Theme.palette.textTertiary }
+                        LogosText { Layout.preferredWidth: root.factLabelWidth; Layout.alignment: Qt.AlignTop; wrapMode: Text.Wrap; text: "Your transactions"; color: Theme.palette.textTertiary }
                         LogosText {
                             objectName: "privateSendsText"
                             Layout.fillWidth: true
@@ -452,19 +513,29 @@ Item {
                                  + "delete it to free the space once you no longer need it."
                     }
 
+                    // The buttons stack where they don't fit in a row.
                     RowLayout {
-                        spacing: 10
-                        LogosButton {
-                            objectName: "startButton"
-                            text: "Start"
-                            enabled: root.ready && root.stopped && !backend.busy
-                            onClicked: root.startNode()
-                        }
-                        LogosButton {
-                            objectName: "stopButton"
-                            text: "Stop"
-                            enabled: root.ready && (root.nodeState === "starting" || root.running) && !backend.busy
-                            onClicked: backend.stop()
+                        Layout.fillWidth: true
+                        spacing: Theme.spacing.medium
+                        LogosButtonRow {
+                            id: nodeButtons
+                            Layout.fillWidth: true
+                            stackOnPhone: false
+                            alignment: Qt.AlignLeft
+                            leftActions: [
+                                LogosButton {
+                                    objectName: "startButton"
+                                    text: "Start"
+                                    enabled: root.ready && root.stopped && !backend.busy
+                                    onClicked: root.startNode()
+                                },
+                                LogosButton {
+                                    objectName: "stopButton"
+                                    text: "Stop"
+                                    enabled: root.ready && (root.nodeState === "starting" || root.running) && !backend.busy
+                                    onClicked: backend.stop()
+                                }
+                            ]
                         }
                         LogosSpinner { visible: root.ready && backend.busy; running: visible }
                     }
@@ -482,44 +553,37 @@ Item {
                          + "(an estimate)."
             }
 
+            // The form keeps the page's side margins inside the card.
             LogosFrame {
                 Layout.fillWidth: true
                 backgroundColor: Theme.palette.surfaceRaised
                 borderColor: Theme.palette.borderSecondary
                 radius: Theme.spacing.radiusLarge
-                padding: Theme.spacing.large
+                topPadding: Theme.spacing.large
+                bottomPadding: Theme.spacing.large
+                leftPadding: 0
+                rightPadding: 0
 
-                contentItem: ColumnLayout {
+                contentItem: LogosFormLayout {
+                    id: settingsForm
                     objectName: "settingsForm"
-                    spacing: 8
+                    // As wide as the card, as the other cards' contents are.
+                    maximumWidth: width
                     enabled: root.cfgRead && root.stopped && !backend.busy
+                    leftActions: [ LogosButton { text: "Revert"; onClicked: root.loadForm() } ]
+                    rightActions: [ LogosButton { objectName: "saveButton"; text: "Save settings"; enabled: root.formValid; onClicked: root.saveForm() } ]
 
-                    LogosText { text: "Settings for " + root.net + " (apply on the next start)"; font.weight: Theme.typography.weightBold }
-
-                    GridLayout {
-                        Layout.fillWidth: true
-                        columns: 2
-                        columnSpacing: 12
-                        rowSpacing: 8
-                        LogosText { text: "Data directory"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: dataDirField; objectName: "dataDirField"; Layout.fillWidth: true }
-                        LogosText { text: "Prune to (MiB)"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: pruneField; objectName: "pruneField"; Layout.fillWidth: true; placeholderText: "0 keeps every block; at least 550" }
-                        LogosText { text: "Cache during sync (MiB)"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: dbcacheField; objectName: "dbcacheField"; Layout.fillWidth: true; placeholderText: "0 is Core's default; 300 once synced" }
-                        LogosText { text: "Mempool (MiB)"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: mempoolField; objectName: "mempoolField"; Layout.fillWidth: true; placeholderText: "300" }
-                        LogosText { text: "Tor proxy"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: proxyField; objectName: "proxyField"; Layout.fillWidth: true; placeholderText: "127.0.0.1:9050" }
-                        LogosText { text: "Own peers"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: addNodesField; objectName: "addNodesField"; Layout.fillWidth: true; placeholderText: "host:port, up to 8" }
-                        LogosText { text: "Log categories"; color: Theme.palette.textTertiary }
-                        LogosTextField { id: categoriesField; objectName: "categoriesField"; Layout.fillWidth: true; placeholderText: "net, mempool" }
-                    }
+                    LogosText { text: "Settings for " + root.net + " (apply on the next start)"; wrapMode: Text.Wrap; font.weight: Theme.typography.weightBold }
+                    LogosFormField { label: "Data directory"; LogosTextField { id: dataDirField; objectName: "dataDirField" } }
+                    LogosFormField { label: "Prune to (MiB)"; narrow: true; LogosTextField { id: pruneField; objectName: "pruneField"; placeholderText: "0 keeps every block; at least 550" } }
+                    LogosFormField { label: "Cache during sync (MiB)"; narrow: true; LogosTextField { id: dbcacheField; objectName: "dbcacheField"; placeholderText: "0 is Core's default; 300 once synced" } }
+                    LogosFormField { label: "Mempool (MiB)"; narrow: true; LogosTextField { id: mempoolField; objectName: "mempoolField"; placeholderText: "300" } }
+                    LogosFormField { label: "Tor proxy"; narrow: true; LogosTextField { id: proxyField; objectName: "proxyField"; placeholderText: "127.0.0.1:9050" } }
+                    LogosFormField { label: "Own peers"; LogosTextField { id: addNodesField; objectName: "addNodesField"; placeholderText: "host:port, up to 8" } }
+                    LogosFormField { label: "Log categories"; LogosTextField { id: categoriesField; objectName: "categoriesField"; placeholderText: "net, mempool" } }
 
                     LogosText {
                         objectName: "proxyNote"
-                        Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         color: proxyField.text.trim() === "" && root.net !== "regtest" ? Theme.palette.warning : Theme.palette.textSecondary
                         text: root.net === "regtest"
@@ -530,61 +594,56 @@ Item {
                               : "Through the proxy the node reaches only onion peers, and sends your transactions over short-lived Tor connections of their own."
                     }
 
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 12
+                    LogosFormField {
+                        label: "Your transactions"
                         visible: root.sendsKnown
-                        LogosSwitch {
-                            objectName: "privateSendsSwitch"
-                            Layout.preferredWidth: 200
-                            text: "Send over Tor"
-                            checkable: false
-                            enabled: proxyField.text.trim() === ""
-                            checked: root.sendsOn || proxyField.text.trim() !== ""
-                            onClicked: root.sendsOn = !root.sendsOn
-                        }
-                        LogosText {
-                            objectName: "privateSendsNote"
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            color: root.sendsOn && root.net === "regtest" && proxyField.text.trim() === ""
-                                   ? Theme.palette.warning : Theme.palette.textSecondary
-                            text: root.sendsNote(root.net, proxyField.text.trim(), root.sendsOn)
+                        ColumnLayout {
+                            spacing: Theme.spacing.tiny
+                            LogosSwitch {
+                                objectName: "privateSendsSwitch"
+                                Layout.fillWidth: true
+                                text: "Send over Tor"
+                                checkable: false
+                                enabled: proxyField.text.trim() === ""
+                                checked: root.sendsOn || proxyField.text.trim() !== ""
+                                onClicked: root.sendsOn = !root.sendsOn
+                            }
+                            LogosText {
+                                objectName: "privateSendsNote"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                color: root.sendsOn && root.net === "regtest" && proxyField.text.trim() === ""
+                                       ? Theme.palette.warning : Theme.palette.textSecondary
+                                text: root.sendsNote(root.net, proxyField.text.trim(), root.sendsOn)
+                            }
                         }
                     }
 
-                    LogosText { Layout.topMargin: 8; text: "Open to other programs on this computer"; font.weight: Theme.typography.weightBold }
+                    LogosText { text: "Open to other programs on this computer"; wrapMode: Text.Wrap; font.weight: Theme.typography.weightBold }
                     LogosText {
-                        Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         color: Theme.palette.textSecondary
                         text: "Off by default. The wallet does not need it: it reaches the node over Logos IPC. "
                             + "Turn it on only for another program on this computer that asks for it, such as bitcoin-cli."
                     }
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 12
+                    ColumnLayout {
+                        spacing: Theme.spacing.tiny
                         LogosSwitch {
                             objectName: "exposeRpcSwitch"
-                            Layout.preferredWidth: 200
+                            Layout.fillWidth: true
                             text: "Core's RPC server"
                             checkable: false
                             checked: root.rpcOn
                             onClicked: root.toggleRpc()
                         }
                         LogosText {
+                            objectName: "exposeRpcNote"
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             color: root.rpcOn ? Theme.palette.warning : Theme.palette.textTertiary
                             text: root.rpcOn ? "127.0.0.1:" + root.rpcPort(root.net) + " on the next start: cookie authentication, the wallet's read methods and sendrawtransaction only."
                                              : "Closed."
                         }
-                    }
-
-                    RowLayout {
-                        Layout.topMargin: 8
-                        LogosButton { objectName: "saveButton"; text: "Save settings"; enabled: root.formValid; onClicked: root.saveForm() }
-                        LogosButton { text: "Revert"; onClicked: root.loadForm() }
                     }
                 }
             }
@@ -597,7 +656,7 @@ Item {
                 padding: Theme.spacing.large
 
                 contentItem: ColumnLayout {
-                    spacing: 6
+                    spacing: Theme.spacing.small
                     LogosText { text: "Node log"; font.weight: Theme.typography.weightBold }
                     LogosText {
                         objectName: "logText"
@@ -605,7 +664,7 @@ Item {
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                         font.family: Theme.typography.mono
-                        font.pixelSize: 11
+                        font.pixelSize: Theme.typography.secondaryText
                         color: Theme.palette.textTertiary
                         text: root.ready && backend.logText ? backend.logText : "No log yet."
                     }
@@ -614,11 +673,14 @@ Item {
         }
     }
 
+    // The dialogs place themselves in the view: centred beside a wide page, a
+    // sheet across the bottom of a phone-wide one.
+    readonly property real dialogWidth: 560
+
     LogosWarningDialog {
         id: exposeDialog
         objectName: "exposeDialog"
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 560)
+        preferredWidth: root.dialogWidth
         title: "Open Core's RPC port to other programs?"
         message: "This opens Bitcoin Core's RPC server on 127.0.0.1:" + root.rpcPort(root.net) + " when the node next starts. "
                  + "Callers need the cookie Core writes in the data directory, and may use only the wallet's read methods "
@@ -631,8 +693,7 @@ Item {
     LogosWarningDialog {
         id: resyncDialog
         objectName: "resyncDialog"
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 560)
+        preferredWidth: root.dialogWidth
         title: "Resync " + root.net + "?"
         message: "The node's " + root.net + " data directory is moved aside, not deleted, and the node starts again "
                  + "from an empty chain. " + root.resyncTime(root.net) + " Your settings stay as they are."
@@ -643,8 +704,7 @@ Item {
     LogosWarningDialog {
         id: mainnetDialog
         objectName: "mainnetDialog"
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 560)
+        preferredWidth: root.dialogWidth
         title: "Start a mainnet node?"
         message: "Pruned with block filters, it keeps about 30 GB in " + (root.cfg.dataDir || "its data directory") + ". "
                  + "Its first sync still downloads every block: about 774 GB, roughly 43 hours over Tor at 5 MB/s "
