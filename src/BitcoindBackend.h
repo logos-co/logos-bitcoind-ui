@@ -1,6 +1,6 @@
 #pragma once
 
-#include "logos_ui_plugin_context.h"
+#include "logos_module_context.h"
 #include "rep_BitcoindBackend_source.h"
 
 #include <QElapsedTimer>
@@ -9,7 +9,7 @@
 
 // Every bitcoind_module call is made here; the QML renders. The event carries state changes
 // at once; the poll carries blocks and peers, which move without one.
-class BitcoindBackend : public BitcoindBackendSimpleSource, public LogosUiPluginContext {
+class BitcoindBackend : public BitcoindBackendSimpleSource, public LogosModuleContext {
     Q_OBJECT
 public:
     explicit BitcoindBackend(QObject* parent = nullptr);
