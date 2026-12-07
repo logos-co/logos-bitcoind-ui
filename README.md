@@ -62,6 +62,8 @@ nix build .#lgx
 The view polls `status()` and the log tail every 2 s, and applies `bitcoindStateChanged` as it
 arrives: the event marks state changes, while blocks and peers move between them. The settings
 are read on the first poll, and again on each one until a read succeeds: the form waits for them.
+One read is out at a time, and a reply from before a switch of network or a save is dropped, so
+a slow read can't reset the form.
 
 ## Backend
 
@@ -77,7 +79,9 @@ The app **provides** `bitcoin.node.configure` (handoff). A request may carry
 network it doesn't know is a `bad_request`. Until a status call has answered, the backend can't
 tell whether the node is stopped, so a request waits for one, 6 s at most, and is then answered as
 things stand. A request still waiting when the app unloads is answered `failed`, as is one that
-comes after.
+comes after. The unload waits until `intents_module` has replied to the answer of every request
+the backend took, or the call has timed out. Once the app unloads the backend starts nothing new,
+not even the start a resync goes on to.
 
 Only the backend answers it, when `intents_module` delivers it (`BitcoindBackend::deliver`). The
 view doesn't answer on Basecamp's QML path, so an app that asks from its view (`logos.request`)
@@ -91,7 +95,9 @@ checks that the backend module takes deliveries and that its `metadata.json` pro
 `checks.<system>.backend-tests` (`tests/backend`, in CI) builds `BitcoindBackend` against fakes of
 the SDK the builder generates and drives `deliver()`, with `intents_module` taking, failing and
 refusing the answer and with requests that come before a status has answered or as the app
-unloads, and fails the first settings read to check that the polls ask again.
+unloads, while answers are still out. It fails the first settings read to check that the polls
+ask again, holds reads across polls, a save and switches of network, and unloads with a resync,
+a start or a stop still out.
 
 ## UI tests
 

@@ -2,14 +2,16 @@
 
 // The logos_sdk.h logos-module-builder generates for bitcoind_ui_backend, faked: the calls
 // BitcoindBackend makes, with the generated signatures (`nix build .#generate`). bitcoind_module
-// answers status() and takes every other call without answering; intents_module records each
-// respond and answers it, from the event loop, with the next of the test's answers (taken, once
-// they run out).
+// answers status(), getConfig() and configure(), and holds resetData(), start() and stop() for
+// the test to answer; intents_module records each respond and answers it, from the event loop
+// or when the test releases it, with the next of the test's answers (taken, once they run out).
 
 #include <QCoreApplication>
 #include <QList>
 #include <QObject>
+#include <QPair>
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 #include <QVariantMap>
 
@@ -72,31 +74,67 @@ struct BitcoindModule {
         r.error = {"call_failed", "auth token not recognized", "bitcoind_module"};
         answerHeldStatus(r);
     }
+    int statusCalls = 0;
     template <typename Cb, typename... A> void statusAsyncResult(Cb cb, A&&...) {
+        ++statusCalls;
         if (holdStatus) { heldStatus.append(cb); return; }
         logos::AsyncResult<QVariantMap> r;
         r.value = status;
         QMetaObject::invokeMethod(&events, [cb, r] { cb(r); }, Qt::QueuedConnection);
     }
     template <typename... A> void logTailAsyncResult(A&&...) {}
-    // Fails the first failConfigReads reads, then answers; counts them in configReads.
+    // getConfig(network) answers {"dataDir": "/data/<network>"}, failing the first
+    // failConfigReads reads; counts them in configReads. While holdConfigReads, the answers wait
+    // for answerConfigRead(), oldest first.
     int failConfigReads = 0;
     int configReads = 0;
-    template <typename Cb, typename... A> void getConfigAsyncResult(const QString&, Cb cb, A&&...) {
+    bool holdConfigReads = false;
+    QList<std::function<void()>> heldConfigReads;
+    void answerConfigRead() {
+        if (!heldConfigReads.isEmpty()) heldConfigReads.takeFirst()();
+    }
+    template <typename Cb, typename... A> void getConfigAsyncResult(const QString& network, Cb cb, A&&...) {
         ++configReads;
         logos::AsyncResult<QVariantMap> r;
         if (failConfigReads > 0) {
             --failConfigReads;
             r.error = {"call_failed", "auth token not recognized", "bitcoind_module"};
         } else {
-            r.value = {{QStringLiteral("dataDir"), QStringLiteral("/data")}};
+            r.value = {{QStringLiteral("dataDir"), QStringLiteral("/data/") + network}};
         }
+        if (holdConfigReads) heldConfigReads.append([cb, r] { cb(r); });
+        else QMetaObject::invokeMethod(&events, [cb, r] { cb(r); }, Qt::QueuedConnection);
+    }
+    // configure(network, settings) takes them and answers with them; each is kept here.
+    QList<QPair<QString, QVariantMap>> configured;
+    template <typename Cb, typename... A>
+    void configureAsyncResult(const QString& network, const QVariantMap& settings, Cb cb, A&&...) {
+        configured.append({network, settings});
+        logos::AsyncResult<LogosResult> r;
+        r.value = {true, settings, {}};
         QMetaObject::invokeMethod(&events, [cb, r] { cb(r); }, Qt::QueuedConnection);
     }
-    template <typename... A> void configureAsyncResult(A&&...) {}
-    template <typename... A> void resetDataAsyncResult(A&&...) {}
-    template <typename... A> void startAsyncResult(A&&...) {}
-    template <typename... A> void stopAsyncResult(A&&...) {}
+    // resetData(), start() and stop() are named in `operations`, in order, and wait for
+    // answerOperation(), oldest first.
+    QStringList operations;
+    QList<std::function<void(logos::AsyncResult<LogosResult>)>> heldOperations;
+    void answerOperation(bool success) {
+        logos::AsyncResult<LogosResult> r;
+        r.value.success = success;
+        if (!heldOperations.isEmpty()) heldOperations.takeFirst()(r);
+    }
+    template <typename Cb, typename... A> void resetDataAsyncResult(const QString&, Cb cb, A&&...) {
+        operations << QStringLiteral("resetData");
+        heldOperations.append(cb);
+    }
+    template <typename Cb, typename... A> void startAsyncResult(const QString&, Cb cb, A&&...) {
+        operations << QStringLiteral("start");
+        heldOperations.append(cb);
+    }
+    template <typename Cb, typename... A> void stopAsyncResult(Cb cb, A&&...) {
+        operations << QStringLiteral("stop");
+        heldOperations.append(cb);
+    }
 };
 
 struct Intents {
@@ -113,6 +151,8 @@ struct Intents {
     QList<Answer>* answers = nullptr;
     QList<Respond>* responds = nullptr;
     QObject* events = nullptr;  // the answers are posted here
+    const bool* hold = nullptr;                    // ...or, while it is set, kept in held
+    QList<std::function<void()>>* held = nullptr;
 
     void respondAsync(const QString& dispatch, bool ok, const QString& dataJson, const QString& error,
                       std::function<void(QString)> callback, Timeout = Timeout()) {
@@ -130,8 +170,8 @@ struct Intents {
         logos::AsyncResult<QString> r;
         if (a == Answer::CallFailed) r.error = {"call_failed", "timed out", module.toStdString()};
         else r.value = a == Answer::Taken ? QStringLiteral("{\"ok\":true}") : QStringLiteral("{\"ok\":false}");
-        QMetaObject::invokeMethod(events, [callback, r] { callback(r); },
-                                  Qt::QueuedConnection);
+        if (*hold) held->append([callback, r] { callback(r); });
+        else QMetaObject::invokeMethod(events, [callback, r] { callback(r); }, Qt::QueuedConnection);
     }
 
 private:
@@ -145,8 +185,17 @@ struct LogosModules {
     BitcoindModule bitcoind_module;
     QList<Intents::Answer> intentsAnswers;  // for the next responds, in order
     QList<Intents::Respond> responds;
+    // While holdResponds, intents_module's replies to respondAsyncResult wait for releaseRespond(),
+    // oldest first.
+    bool holdResponds = false;
+    QList<std::function<void()>> heldResponds;
+    void releaseRespond() {
+        if (!heldResponds.isEmpty()) heldResponds.takeFirst()();
+    }
 
     QObject events;                         // the intents answers still pending when a test ends go with it
 
-    Intents bind_intents(const QString& moduleName) { return Intents{moduleName, &intentsAnswers, &responds, &events}; }
+    Intents bind_intents(const QString& moduleName) {
+        return Intents{moduleName, &intentsAnswers, &responds, &events, &holdResponds, &heldResponds};
+    }
 };

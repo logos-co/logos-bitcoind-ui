@@ -10,7 +10,6 @@
 #include <QStringList>
 
 #include <cmath>
-#include <memory>
 #include <utility>
 
 namespace {
@@ -22,7 +21,7 @@ constexpr int kLogLines = 80;
 constexpr int kIntentCallMs = 10000;
 // How long a delivery waits for the node's first status before it is answered as things stand.
 constexpr int kWaitMs = 3 * kPollMs;
-// An answer sent as the app unloads: the unload doesn't wait longer than this.
+// An answer sent as the app unloads, which waits for it: kept short.
 constexpr int kUnloadCallMs = 2000;
 const QString kConfigureIntent = QStringLiteral("bitcoin.node.configure");
 const QStringList kNetworks = {QStringLiteral("mainnet"), QStringLiteral("testnet4"),
@@ -98,6 +97,7 @@ void BitcoindBackend::applyStatus(QVariantMap st) {
         && running != network()) {
         setNetwork(running);  // show the node that is actually running
         setConfigJson({});
+        ++m_configGen;
         loadConfig();
     }
     m_statusKnown = true;
@@ -105,7 +105,7 @@ void BitcoindBackend::applyStatus(QVariantMap st) {
 }
 
 void BitcoindBackend::poll() {
-    if (!isContextReady()) return;
+    if (!isContextReady() || m_unloading) return;
     // A settings read can fail while the backend comes up, and the form waits for one: ask
     // again on each poll until they arrive.
     if (configJson().isEmpty()) loadConfig();
@@ -118,11 +118,19 @@ void BitcoindBackend::poll() {
     });
 }
 
+// One read at a time. A reply from before a switch of network or a save is dropped, and settings
+// still missing then are read again at once.
 void BitcoindBackend::loadConfig() {
-    if (!isContextReady()) return;
-    const QString n = network();
-    modules().bitcoind_module.getConfigAsyncResult(n, [this, n](logos::AsyncResult<QVariantMap> r) {
-        if (r.ok() && n == network()) setConfigJson(toJson(r.value));
+    if (!isContextReady() || m_unloading || m_configReading) return;
+    m_configReading = true;
+    const quint64 gen = m_configGen;
+    modules().bitcoind_module.getConfigAsyncResult(network(), [this, gen](logos::AsyncResult<QVariantMap> r) {
+        m_configReading = false;
+        if (gen != m_configGen) {
+            if (configJson().isEmpty()) loadConfig();
+            return;
+        }
+        if (r.ok()) setConfigJson(toJson(r.value));
     });
 }
 
@@ -131,24 +139,27 @@ void BitcoindBackend::selectNetwork(QString n) {
     setNetwork(n);
     setMovedTo({});
     setConfigJson({});  // the form waits for this network's settings rather than show the last one's
+    ++m_configGen;
     setLastError({});
     loadConfig();
 }
 
 void BitcoindBackend::saveConfig(QString configJson) {
-    if (!isContextReady()) return;
+    if (!isContextReady() || m_unloading) return;
     const QString n = network();
     const QVariantMap cfg = integral(QJsonDocument::fromJson(configJson.toUtf8()).object().toVariantMap());
     modules().bitcoind_module.configureAsyncResult(n, cfg, [this, n](logos::AsyncResult<LogosResult> r) {
         if (!r.ok()) { setLastError(describe(r.error)); return; }
         if (!r.value.success) { setLastError(describe(r.value.error.toString())); return; }
         setLastError({});
-        if (n == network()) setConfigJson(toJson(r.value.value.toMap()));
+        if (n != network()) return;
+        ++m_configGen;  // a read sent before this reply would bring back the settings it replaced
+        setConfigJson(toJson(r.value.value.toMap()));
     });
 }
 
 void BitcoindBackend::start() {
-    if (!isContextReady() || busy()) return;
+    if (!isContextReady() || m_unloading || busy()) return;
     setBusy(true);
     setLastError({});
     startNetwork();
@@ -156,7 +167,7 @@ void BitcoindBackend::start() {
 
 // The node's data is the module's: it moves the chain aside, and only while no node runs.
 void BitcoindBackend::resync() {
-    if (!isContextReady() || busy()) return;
+    if (!isContextReady() || m_unloading || busy()) return;
     setBusy(true);
     setLastError({});
     const QString n = network();
@@ -171,6 +182,11 @@ void BitcoindBackend::resync() {
             return;
         }
         setMovedTo(r.value.value.toMap().value("movedTo").toString());
+        if (m_unloading) {
+            setBusy(false);
+            qWarning().noquote() << "bitcoind_ui: unloading, so" << n << "isn't started after its resync";
+            return;
+        }
         startNetwork();
     });
 }
@@ -186,7 +202,7 @@ void BitcoindBackend::startNetwork() {
 }
 
 void BitcoindBackend::stop() {
-    if (!isContextReady() || busy()) return;
+    if (!isContextReady() || m_unloading || busy()) return;
     setBusy(true);
     m_stopping = true;
     m_stopSince.start();
@@ -213,6 +229,7 @@ QString BitcoindBackend::deliver(const QString& dispatch, const QString& intent,
     if (intent != kConfigureIntent || !isContextReady()) return QStringLiteral("{\"ok\":false}");
     const QString network = QJsonDocument::fromJson(paramsJson.toUtf8()).object()
                                 .value(QStringLiteral("network")).toString();
+    ++m_answering;  // until intents_module has replied to its answer
     QMetaObject::invokeMethod(this, [this, dispatch, network] {
         if (m_unloading) { answer(dispatch, false, QStringLiteral("failed"), kUnloadCallMs); return; }
         m_waiting.append({dispatch, network});
@@ -243,39 +260,37 @@ void BitcoindBackend::configure(const QString& dispatch, const QString& network)
 }
 
 // Being brought here is the whole request, so the answer is sent once: one that fails is logged,
-// and a refusal (intents_module no longer holds the delivery) is final. `done` runs once
-// intents_module has replied, or the call has failed.
-void BitcoindBackend::answer(const QString& dispatch, bool ok, const QString& error, int timeoutMs,
-                             std::function<void()> done) {
+// and a refusal (intents_module no longer holds the delivery) is final.
+void BitcoindBackend::answer(const QString& dispatch, bool ok, const QString& error, int timeoutMs) {
     modules().bind_intents(QStringLiteral("intents_module"))
         .respondAsyncResult(dispatch, ok, QStringLiteral("{}"), error,
-                            [dispatch, done](logos::AsyncResult<QString> r) {
+                            [this, dispatch](logos::AsyncResult<QString> r) {
             if (!r.ok())
                 qWarning().noquote() << "bitcoind_ui: answering" << kConfigureIntent << dispatch
                                      << "failed:" << describe(r.error);
             else if (!QJsonDocument::fromJson(r.value.toUtf8()).object().value(QStringLiteral("ok")).toBool())
                 qWarning().noquote() << "bitcoind_ui: intents_module refused the answer to"
                                      << kConfigureIntent << dispatch << r.value;
-            if (done) done();
+            answered();
         }, Timeout(timeoutMs));
 }
 
-// The deliveries still waiting are answered failed: the app went before it could act on them. The
-// unload is done once intents_module has replied to each; one that comes after is answered at once.
+// Its answer's call has ended. An unload waiting for the answers is done after the last.
+void BitcoindBackend::answered() {
+    if (--m_answering > 0 || !m_unloadWaits) return;
+    m_unloadWaits = false;
+    unloadFinished();
+}
+
+// The deliveries still waiting are answered failed: the app went before it could act on them.
+// The unload is done once intents_module has replied to every answer, these and any already sent
+// or still to come; each call has a Timeout, so it ends.
 LogosShutdown BitcoindBackend::aboutToUnload() {
     m_unloading = true;
     m_wait.stop();
     if (m_poll) m_poll->stop();
     const QList<Waiting> waiting = std::exchange(m_waiting, {});
-    // One count per answer, and one for this call, so an answer that ends at once can't finish
-    // the unload before the last is sent.
-    auto left = std::make_shared<int>(1);
-    const auto done = [this, left] {
-        if (--*left == 0) unloadFinished();
-    };
-    for (const Waiting& w : waiting) {
-        ++*left;
-        answer(w.dispatch, false, QStringLiteral("failed"), kUnloadCallMs, done);
-    }
-    return --*left > 0 ? LogosShutdown::Asynchronous : LogosShutdown::Synchronous;
+    for (const Waiting& w : waiting) answer(w.dispatch, false, QStringLiteral("failed"), kUnloadCallMs);
+    m_unloadWaits = m_answering > 0;
+    return m_unloadWaits ? LogosShutdown::Asynchronous : LogosShutdown::Synchronous;
 }

@@ -8,8 +8,6 @@
 #include <QTimer>
 #include <QVariantMap>
 
-#include <functional>
-
 // Every bitcoind_module call is made here; the QML renders. The event carries state changes
 // at once; the poll carries blocks and peers, which move without one.
 class BitcoindBackend : public BitcoindBackendSimpleSource, public LogosModuleContext {
@@ -40,8 +38,8 @@ private:
     void startNetwork();
     void configure(const QString& dispatch, const QString& network);
     void configureWaiting(bool waited = false);
-    void answer(const QString& dispatch, bool ok, const QString& error, int timeoutMs,
-                std::function<void()> done = {});
+    void answer(const QString& dispatch, bool ok, const QString& error, int timeoutMs);
+    void answered();
 
     QTimer* m_poll = nullptr;
     QTimer* m_stopClock = nullptr;
@@ -52,5 +50,13 @@ private:
     QList<Waiting> m_waiting;
     bool m_statusKnown = false;
     QTimer m_wait;
-    bool m_unloading = false;  // aboutToUnload() ran: a delivery now is answered failed at once
+    // One settings read at a time. A switch of network or a save makes a newer generation, and a
+    // reply from an older one is dropped.
+    bool m_configReading = false;
+    quint64 m_configGen = 0;
+    // Deliveries taken whose answer intents_module hasn't replied to, or whose call hasn't
+    // failed, yet: the unload waits for them.
+    int m_answering = 0;
+    bool m_unloading = false;    // aboutToUnload() ran: nothing new starts, a delivery is answered failed
+    bool m_unloadWaits = false;  // it returned Asynchronous and unloadFinished() hasn't run
 };

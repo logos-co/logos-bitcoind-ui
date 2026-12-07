@@ -1,7 +1,8 @@
 // bitcoin.node.configure through BitcoindBackend::deliver(), as intents_module delivers it, with
 // fakes of the generated SDK (fakes/): the answer goes back once, and one intents_module doesn't
 // take is logged, never sent again. One that comes before the first status that answers waits
-// for it, a little while at most; one still waiting when the app unloads is answered failed.
+// for it, a little while at most; one still waiting when the app unloads is answered failed. The
+// unload waits until intents_module has replied to the answer of every delivery deliver() took.
 
 #include "BitcoindBackend.h"
 #include "logos_sdk.h"
@@ -38,8 +39,22 @@ class DeliverTest : public QObject {
         return m_backend->deliver(dispatch, intent, params, QStringLiteral("requester_backend"));
     }
 
+    int m_finished = 0;  // unloadFinished() calls
+    LogosShutdown unload() {
+        m_backend->_logosCoreSetUnloadFinished_([this] { ++m_finished; });
+        return m_backend->_logosCoreAboutToUnload_();
+    }
+
+    void verifyFailed(int i, const char* dispatch) {
+        const Intents::Respond r = m_modules->responds.at(i);
+        QCOMPARE(r.dispatch, QString::fromLatin1(dispatch));
+        QVERIFY(!r.ok);
+        QCOMPARE(r.error, QStringLiteral("failed"));
+    }
+
 private slots:
     void init() {
+        m_finished = 0;
         g_warnings.clear();
         qInstallMessageHandler(capture);
         m_modules = std::make_unique<LogosModules>();
@@ -156,30 +171,104 @@ private slots:
     }
 
     // A delivery still waiting when the app unloads is answered failed: the app went before it
-    // could act. The unload is done once that answer has been sent.
+    // could act. The unload is done once intents_module has replied to that answer.
     void aDeliveryWaitingAtUnloadIsAnsweredFailed() {
         m_modules->bitcoind_module.holdStatus = true;
         startBackend();
-        bool finished = false;
-        m_backend->_logosCoreSetUnloadFinished_([&finished] { finished = true; });
+        m_modules->holdResponds = true;
         deliver("d-10", "bitcoin.node.configure", R"({"network":"regtest"})");
         QTest::qWait(100);
-        QVERIFY(m_backend->_logosCoreAboutToUnload_() == LogosShutdown::Asynchronous);
+        QVERIFY(unload() == LogosShutdown::Asynchronous);
         QCOMPARE(m_modules->responds.size(), 1);
-        QVERIFY(!m_modules->responds.first().ok);
-        QCOMPARE(m_modules->responds.first().error, QStringLiteral("failed"));
-        QTRY_VERIFY(finished);
+        verifyFailed(0, "d-10");
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 0);
+        m_modules->releaseRespond();
+        QCOMPARE(m_finished, 1);
     }
 
-    // With nothing waiting the unload is done at once, and a delivery after it is answered failed.
-    void aDeliveryAfterUnloadIsAnsweredFailed() {
+    // With no delivery taken there is nothing to wait for.
+    void withNothingTakenTheUnloadIsDoneAtOnce() {
         startBackend();
-        QVERIFY(m_backend->_logosCoreAboutToUnload_() == LogosShutdown::Synchronous);
-        deliver("d-11", "bitcoin.node.configure", R"({"network":"regtest"})");
+        QVERIFY(unload() == LogosShutdown::Synchronous);
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 0);
+        QVERIFY(m_modules->responds.isEmpty());
+    }
+
+    // deliver() took it and its queued step hasn't run yet: the unload still waits for its answer,
+    // which that step sends, failed.
+    void anUnloadRightAfterDeliverWaitsForItsAnswer() {
+        startBackend();
+        QTRY_COMPARE(m_backend->state(), QStringLiteral("stopped"));
+        m_modules->holdResponds = true;
+        QCOMPARE(deliver("d-11", "bitcoin.node.configure", R"({"network":"regtest"})"), QString(R"({"ok":true})"));
+        QVERIFY(unload() == LogosShutdown::Asynchronous);
         QTRY_COMPARE(m_modules->responds.size(), 1);
-        QVERIFY(!m_modules->responds.first().ok);
-        QCOMPARE(m_modules->responds.first().error, QStringLiteral("failed"));
+        verifyFailed(0, "d-11");
         QCOMPARE(m_backend->network(), QStringLiteral("signet"));
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 0);
+        m_modules->releaseRespond();
+        QCOMPARE(m_finished, 1);
+    }
+
+    // An answer already sent, intents_module's reply still to come: the unload waits for it.
+    void anUnloadWaitsForAnAnswerInFlight() {
+        startBackend();
+        m_modules->holdResponds = true;
+        deliver("d-12", "bitcoin.node.configure", R"({"network":"regtest"})");
+        QTRY_COMPARE(m_modules->responds.size(), 1);
+        QVERIFY(m_modules->responds.first().ok);
+        QVERIFY(unload() == LogosShutdown::Asynchronous);
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 0);
+        m_modules->releaseRespond();
+        QCOMPARE(m_finished, 1);
+    }
+
+    // A delivery during the unload is taken, not refused (intents_module would wait for its
+    // backstop), answered failed, and waited for too.
+    void aDeliveryDuringTheUnloadIsAnsweredAndWaitedFor() {
+        startBackend();
+        m_modules->holdResponds = true;
+        deliver("d-13", "bitcoin.node.configure", R"({"network":"regtest"})");
+        QTRY_COMPARE(m_modules->responds.size(), 1);
+        QVERIFY(unload() == LogosShutdown::Asynchronous);
+        QCOMPARE(deliver("d-14", "bitcoin.node.configure", R"({"network":"mainnet"})"), QString(R"({"ok":true})"));
+        QTRY_COMPARE(m_modules->responds.size(), 2);
+        verifyFailed(1, "d-14");
+        QCOMPARE(m_backend->network(), QStringLiteral("regtest"));
+        m_modules->releaseRespond();
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 0);
+        m_modules->releaseRespond();
+        QCOMPARE(m_finished, 1);
+    }
+
+    // Several at once, waiting and just taken: each is answered failed, and the unload is done
+    // once, after the last reply.
+    void severalPendingDeliveriesAtUnload() {
+        m_modules->bitcoind_module.holdStatus = true;
+        startBackend();
+        m_modules->holdResponds = true;
+        deliver("d-15", "bitcoin.node.configure", R"({"network":"regtest"})");
+        deliver("d-16", "bitcoin.node.configure", R"({"network":"mainnet"})");
+        QTest::qWait(100);
+        deliver("d-17", "bitcoin.node.configure", R"({"network":"testnet4"})");
+        QVERIFY(unload() == LogosShutdown::Asynchronous);
+        QTRY_COMPARE(m_modules->responds.size(), 3);
+        verifyFailed(0, "d-15");
+        verifyFailed(1, "d-16");
+        verifyFailed(2, "d-17");
+        m_modules->releaseRespond();
+        m_modules->releaseRespond();
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 0);
+        m_modules->releaseRespond();
+        QCOMPARE(m_finished, 1);
+        QTest::qWait(100);
+        QCOMPARE(m_finished, 1);
     }
 };
 

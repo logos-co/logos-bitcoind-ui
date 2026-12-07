@@ -59,9 +59,13 @@
           methods=$(lm methods "$plugin" --json | jq -c '[.[].name]')
           test "$methods" = '["view_endpoint","deliver"]' \
             || { echo "FAIL: the backend module's methods are $methods"; exit 1; }
-          if grep -aq "has no QString deliver" "$plugin"; then
-            echo "FAIL: BitcoindBackend has no deliver(), so every delivery is refused"; exit 1
-          fi
+          rc=0
+          grep -aq "has no QString deliver" "$plugin" || rc=$?
+          case $rc in
+            0) echo "FAIL: BitcoindBackend has no deliver(), so every delivery is refused"; exit 1 ;;
+            1) ;;
+            *) echo "FAIL: grep failed ($rc)"; exit 1 ;;
+          esac
           echo "PASS: the backend module hands deliveries to BitcoindBackend::deliver()"
           jq -e '.provides | any(.intent == "bitcoin.node.configure" and .handoff == true)' \
             ${app}/lib/bitcoind_ui_backend/metadata.json > /dev/null \
@@ -71,8 +75,8 @@
         '';
 
       # tests/backend: BitcoindBackend itself against fakes of the SDK the builder generates:
-      # deliver(), with intents_module failing or refusing the answer, and a settings read that
-      # fails before one succeeds.
+      # deliver(), with intents_module failing or refusing the answer, the unload waiting for the
+      # answers and starting nothing new, and the settings reads.
       backendTests = system:
         let pkgs = logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
         in pkgs.stdenv.mkDerivation {
@@ -83,7 +87,7 @@
           dontWrapQtApps = true;
           cmakeDir = "../tests/backend";
           doCheck = true;
-          checkPhase = "./deliver_test && ./settings_test";
+          checkPhase = "./deliver_test && ./settings_test && ./unload_test";
           installPhase = "touch $out";
         };
     in

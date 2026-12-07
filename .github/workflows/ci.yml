@@ -81,11 +81,14 @@ jobs:
             echo "::error::the tripwire now refuses a permitted declaration"; exit 1
           fi
 
-          if grep -nEi "$pat" src/BitcoindBackend.rep; then
-            echo "::error::a secret is declared as a PROP above: keep it out of the .rep."
-            exit 1
-          fi
-          echo "NO_SECRET_PROP"
+          # grep exits 0 on a match and 1 on none; anything else is an error, not a clean .rep.
+          rc=0
+          grep -nEi "$pat" src/BitcoindBackend.rep || rc=$?
+          case $rc in
+            0) echo "::error::a secret is declared as a PROP above: keep it out of the .rep."; exit 1 ;;
+            1) echo "NO_SECRET_PROP" ;;
+            *) echo "::error::grep failed ($rc), so the .rep wasn't checked"; exit 1 ;;
+          esac
 
   qml:
     name: qmllint + construct + states (design system ${{ matrix.ds }})
@@ -114,11 +117,14 @@ jobs:
           [ "$(grep -cE "$pat" /tmp/bad.qml)" = 3 ] \
             || { echo "::error::the tripwire no longer detects a QML intent"; exit 1; }
           test -f src/qml/Main.qml
-          if grep -rnE --include='*.qml' --include='*.js' "$pat" src; then
-            echo "::error::the view asks or answers an intent above: do it in the backend, through intents_module."
-            exit 1
-          fi
-          echo "NO_QML_INTENTS"
+          # grep exits 0 on a match and 1 on none; anything else is an error, not a clean view.
+          rc=0
+          grep -rnE --include='*.qml' --include='*.js' "$pat" src || rc=$?
+          case $rc in
+            0) echo "::error::the view asks or answers an intent above: do it in the backend, through intents_module."; exit 1 ;;
+            1) echo "NO_QML_INTENTS" ;;
+            *) echo "::error::grep failed ($rc), so the view wasn't checked"; exit 1 ;;
+          esac
 
       - name: Find the design-system revision and the logos-nix the builder pins
         id: ds
