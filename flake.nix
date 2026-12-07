@@ -69,6 +69,22 @@
           echo "PASS: the backend's metadata.json provides bitcoin.node.configure"
           touch $out
         '';
+
+      # tests/backend: deliver() through BitcoindBackend itself, against fakes of the SDK the
+      # builder generates, so intents_module can fail or refuse the answer.
+      backendTests = system:
+        let pkgs = logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
+        in pkgs.stdenv.mkDerivation {
+          name = "bitcoind-ui-backend-tests";
+          src = ./.;
+          nativeBuildInputs = [ pkgs.cmake pkgs.ninja ];
+          buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtremoteobjects ];
+          dontWrapQtApps = true;
+          cmakeDir = "../tests/backend";
+          doCheck = true;
+          checkPhase = "./deliver_test";
+          installPhase = "touch $out";
+        };
     in
     module // {
       apps = builtins.mapAttrs (system: apps:
@@ -76,7 +92,8 @@
         module.apps;
       checks = builtins.mapAttrs
         (system: checks: if system == "x86_64-windows" then checks
-                         else checks // { intent-provider = intentProvider system; })
+                         else checks // { intent-provider = intentProvider system;
+                                          backend-tests = backendTests system; })
         module.checks;
     };
 }

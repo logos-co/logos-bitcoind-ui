@@ -2,6 +2,7 @@
 
 #include "logos_sdk.h"
 
+#include <QDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -9,6 +10,8 @@
 #include <QStringList>
 
 #include <cmath>
+#include <memory>
+#include <utility>
 
 namespace {
 constexpr int kPollMs = 2000;
@@ -17,6 +20,10 @@ constexpr int kStartTimeoutMs = 30000;
 constexpr int kStopTimeoutMs = 180000;
 constexpr int kLogLines = 80;
 constexpr int kIntentCallMs = 10000;
+// How long a delivery waits for the node's first status before it is answered as things stand.
+constexpr int kWaitMs = 3 * kPollMs;
+// An answer sent as the app unloads: the unload doesn't wait longer than this.
+constexpr int kUnloadCallMs = 2000;
 const QString kConfigureIntent = QStringLiteral("bitcoin.node.configure");
 const QStringList kNetworks = {QStringLiteral("mainnet"), QStringLiteral("testnet4"),
                                QStringLiteral("signet"), QStringLiteral("regtest")};
@@ -56,6 +63,9 @@ QString compactLog(const QString& raw) {
 BitcoindBackend::BitcoindBackend(QObject* parent) : BitcoindBackendSimpleSource(parent) {
     setNetwork(QStringLiteral("signet"));
     setNetworksJson(QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(kNetworks)).toJson(QJsonDocument::Compact)));
+    m_wait.setSingleShot(true);
+    m_wait.setInterval(kWaitMs);
+    connect(&m_wait, &QTimer::timeout, this, [this] { configureWaiting(true); });
 }
 
 void BitcoindBackend::onContextReady() {
@@ -91,6 +101,8 @@ void BitcoindBackend::applyStatus(QVariantMap st) {
         setConfigJson({});
         loadConfig();
     }
+    m_statusKnown = true;
+    configureWaiting();
 }
 
 void BitcoindBackend::poll() {
@@ -199,16 +211,69 @@ QString BitcoindBackend::deliver(const QString& dispatch, const QString& intent,
     if (intent != kConfigureIntent || !isContextReady()) return QStringLiteral("{\"ok\":false}");
     const QString network = QJsonDocument::fromJson(paramsJson.toUtf8()).object()
                                 .value(QStringLiteral("network")).toString();
-    QMetaObject::invokeMethod(this, [this, dispatch, network] { configure(dispatch, network); },
-                              Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, dispatch, network] {
+        if (m_unloading) { answer(dispatch, false, QStringLiteral("failed"), kUnloadCallMs); return; }
+        m_waiting.append({dispatch, network});
+        configureWaiting();
+    }, Qt::QueuedConnection);
     return QStringLiteral("{\"ok\":true}");
+}
+
+// Whether the node is stopped is known from the first status that answers; a failed one says
+// only that the module didn't. Deliveries wait for it, at most kWaitMs, and are then answered as
+// things stand.
+void BitcoindBackend::configureWaiting(bool waited) {
+    if (m_waiting.isEmpty()) return;
+    if (!m_statusKnown && !waited) {
+        if (!m_wait.isActive()) m_wait.start();
+        return;
+    }
+    m_wait.stop();
+    const QList<Waiting> waiting = std::exchange(m_waiting, {});
+    for (const Waiting& w : waiting) configure(w.dispatch, w.network);
 }
 
 // The network asked for is shown if the node is stopped, as the network picker is.
 void BitcoindBackend::configure(const QString& dispatch, const QString& network) {
     const bool known = network.isEmpty() || kNetworks.contains(network);
     if (known && !network.isEmpty() && isStopped(state())) selectNetwork(network);
+    answer(dispatch, known, known ? QString() : QStringLiteral("bad_request"), kIntentCallMs);
+}
+
+// Being brought here is the whole request, so the answer is sent once: one that fails is logged,
+// and a refusal (intents_module no longer holds the delivery) is final. `done` runs once
+// intents_module has replied, or the call has failed.
+void BitcoindBackend::answer(const QString& dispatch, bool ok, const QString& error, int timeoutMs,
+                             std::function<void()> done) {
     modules().bind_intents(QStringLiteral("intents_module"))
-        .respondAsync(dispatch, known, QStringLiteral("{}"), known ? QString() : QStringLiteral("bad_request"),
-                      [](const QString&) {}, Timeout(kIntentCallMs));
+        .respondAsyncResult(dispatch, ok, QStringLiteral("{}"), error,
+                            [dispatch, done](logos::AsyncResult<QString> r) {
+            if (!r.ok())
+                qWarning().noquote() << "bitcoind_ui: answering" << kConfigureIntent << dispatch
+                                     << "failed:" << describe(r.error);
+            else if (!QJsonDocument::fromJson(r.value.toUtf8()).object().value(QStringLiteral("ok")).toBool())
+                qWarning().noquote() << "bitcoind_ui: intents_module refused the answer to"
+                                     << kConfigureIntent << dispatch << r.value;
+            if (done) done();
+        }, Timeout(timeoutMs));
+}
+
+// The deliveries still waiting are answered failed: the app went before it could act on them. The
+// unload is done once intents_module has replied to each; one that comes after is answered at once.
+LogosShutdown BitcoindBackend::aboutToUnload() {
+    m_unloading = true;
+    m_wait.stop();
+    if (m_poll) m_poll->stop();
+    const QList<Waiting> waiting = std::exchange(m_waiting, {});
+    // One count per answer, and one for this call, so an answer that ends at once can't finish
+    // the unload before the last is sent.
+    auto left = std::make_shared<int>(1);
+    const auto done = [this, left] {
+        if (--*left == 0) unloadFinished();
+    };
+    for (const Waiting& w : waiting) {
+        ++*left;
+        answer(w.dispatch, false, QStringLiteral("failed"), kUnloadCallMs, done);
+    }
+    return --*left > 0 ? LogosShutdown::Asynchronous : LogosShutdown::Synchronous;
 }

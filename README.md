@@ -73,13 +73,24 @@ its view and `intents_module`. It keeps nothing on disk: the node's data and set
 
 The app **provides** `bitcoin.node.configure` (handoff). A request may carry
 `{"network": "mainnet"}`; if the node is stopped the view switches to that network. A
-network it doesn't know is a `bad_request`.
+network it doesn't know is a `bad_request`. Until a status call has answered, the backend can't
+tell whether the node is stopped, so a request waits for one, 6 s at most, and is then answered as
+things stand. A request still waiting when the app unloads is answered `failed`, as is one that
+comes after.
 
-Through `intents_module` the backend answers it (`BitcoindBackend::deliver`). Until 0.5 the view
-also answers it on Basecamp's QML path, which apps' views ask on: `bitcoin_wallet_ui` does.
+Only the backend answers it, when `intents_module` delivers it (`BitcoindBackend::deliver`). The
+view doesn't answer on Basecamp's QML path, so an app that asks from its view (`logos.request`)
+gets no answer: ask from your backend. CI fails if the view asks or answers an intent itself.
+The answer is sent once. If the call fails, or `intents_module` refuses it because it no longer
+holds the delivery, the backend logs it and doesn't send it again.
+
 `tests/intents.mjs` asks from another app's backend, `tests/fixtures/node_configure_requester`,
 which `nix run .#ui-tests` installs beside this app. `nix flake check` (`checks.<system>.intent-provider`)
 checks that the backend module takes deliveries and that its `metadata.json` provides the hand-off.
+`checks.<system>.backend-tests` (`tests/backend`, in CI) builds `BitcoindBackend` against fakes of
+the SDK the builder generates and drives `deliver()`, with `intents_module` taking, failing and
+refusing the answer, and with requests that come before a status has answered or as the app
+unloads.
 
 ## UI tests
 
@@ -104,7 +115,7 @@ against Basecamp 0.4.0's (b632215), the oldest Basecamp the view supports.
 `ci/states.qml` drives the pure `syncState`/`syncLabel` through every status a live node will
 not hold on demand, and the private-sends functions through every `privateSends` mode, the
 switch's notes and what the form saves, and when a resync is offered and the time it quotes; it also checks that the switch and the status row stay
-hidden when the module reports no `privateSends`. CI runs the build, the secret-PROP rule, these three checks and the Windows
+hidden when the module reports no `privateSends`. CI runs the build, the backend tests, the secret-PROP rule, these three checks and the Windows
 cross build. The doctest marks its platforms: on Windows the nix step gives way to staged
 cross builds (Basecamp's `app-standalone-portable`, both `install-portable` trees), and the rest
 runs under Git Bash. Its Windows half passed on Windows 10.0.26200 on 2026-10-11: 21 of 21
