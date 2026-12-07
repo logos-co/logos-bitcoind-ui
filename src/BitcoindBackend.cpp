@@ -227,6 +227,11 @@ void BitcoindBackend::refresh() {
 QString BitcoindBackend::deliver(const QString& dispatch, const QString& intent,
                                  const QString& paramsJson, const QString&) {
     if (intent != kConfigureIntent || !isContextReady()) return QStringLiteral("{\"ok\":false}");
+    // The unload is done and the host may tear the backend down: an answer could be lost.
+    if (m_unloadDone) {
+        qWarning().noquote() << "bitcoind_ui: unloaded, so" << kConfigureIntent << dispatch << "is refused";
+        return QStringLiteral("{\"ok\":false}");
+    }
     const QString network = QJsonDocument::fromJson(paramsJson.toUtf8()).object()
                                 .value(QStringLiteral("network")).toString();
     ++m_answering;  // until intents_module has replied to its answer
@@ -279,12 +284,13 @@ void BitcoindBackend::answer(const QString& dispatch, bool ok, const QString& er
 void BitcoindBackend::answered() {
     if (--m_answering > 0 || !m_unloadWaits) return;
     m_unloadWaits = false;
+    m_unloadDone = true;
     unloadFinished();
 }
 
 // The deliveries still waiting are answered failed: the app went before it could act on them.
 // The unload is done once intents_module has replied to every answer, these and any already sent
-// or still to come; each call has a Timeout, so it ends.
+// or still to come; each call has a Timeout, so it ends. After that a delivery is refused.
 LogosShutdown BitcoindBackend::aboutToUnload() {
     m_unloading = true;
     m_wait.stop();
@@ -292,5 +298,6 @@ LogosShutdown BitcoindBackend::aboutToUnload() {
     const QList<Waiting> waiting = std::exchange(m_waiting, {});
     for (const Waiting& w : waiting) answer(w.dispatch, false, QStringLiteral("failed"), kUnloadCallMs);
     m_unloadWaits = m_answering > 0;
+    m_unloadDone = !m_unloadWaits;
     return m_unloadWaits ? LogosShutdown::Asynchronous : LogosShutdown::Synchronous;
 }

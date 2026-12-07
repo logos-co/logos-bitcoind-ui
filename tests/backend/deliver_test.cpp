@@ -2,7 +2,8 @@
 // fakes of the generated SDK (fakes/): the answer goes back once, and one intents_module doesn't
 // take is logged, never sent again. One that comes before the first status that answers waits
 // for it, a little while at most; one still waiting when the app unloads is answered failed. The
-// unload waits until intents_module has replied to the answer of every delivery deliver() took.
+// unload waits until intents_module has replied to the answer of every delivery deliver() took;
+// once it is done, a delivery is refused.
 
 #include "BitcoindBackend.h"
 #include "logos_sdk.h"
@@ -244,6 +245,35 @@ private slots:
         QCOMPARE(m_finished, 0);
         m_modules->releaseRespond();
         QCOMPARE(m_finished, 1);
+    }
+
+    // Once the unload is done the host may tear the backend down before an answer goes out: a
+    // delivery then is refused, not taken.
+    void aDeliveryAfterTheUnloadIsDoneIsRefused() {
+        startBackend();
+        m_modules->holdResponds = true;
+        deliver("d-18", "bitcoin.node.configure", R"({"network":"regtest"})");
+        QTRY_COMPARE(m_modules->responds.size(), 1);
+        QVERIFY(unload() == LogosShutdown::Asynchronous);
+        m_modules->releaseRespond();
+        QCOMPARE(m_finished, 1);
+        QCOMPARE(deliver("d-19", "bitcoin.node.configure", R"({"network":"mainnet"})"), QString(R"({"ok":false})"));
+        QTest::qWait(200);
+        QCOMPARE(m_modules->responds.size(), 1);
+        QCOMPARE(m_finished, 1);
+        QVERIFY2(logged("d-19"), qPrintable(g_warnings.join(u'\n')));
+    }
+
+    // ...and the same after an unload that was done at once.
+    void aDeliveryAfterASynchronousUnloadIsRefused() {
+        startBackend();
+        QVERIFY(unload() == LogosShutdown::Synchronous);
+        QCOMPARE(deliver("d-20", "bitcoin.node.configure", R"({"network":"regtest"})"), QString(R"({"ok":false})"));
+        QTest::qWait(200);
+        QVERIFY(m_modules->responds.isEmpty());
+        QCOMPARE(m_finished, 0);
+        QCOMPARE(m_backend->network(), QStringLiteral("signet"));
+        QVERIFY2(logged("d-20"), qPrintable(g_warnings.join(u'\n')));
     }
 
     // Several at once, waiting and just taken: each is answered failed, and the unload is done

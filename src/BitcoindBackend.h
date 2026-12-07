@@ -59,4 +59,5 @@ private:
     int m_answering = 0;
     bool m_unloading = false;    // aboutToUnload() ran: nothing new starts, a delivery is answered failed
     bool m_unloadWaits = false;  // it returned Asynchronous and unloadFinished() hasn't run
+    bool m_unloadDone = false;   // it returned Synchronous or unloadFinished() ran: deliveries are refused
 };

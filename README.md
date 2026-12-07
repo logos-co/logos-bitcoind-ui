@@ -79,8 +79,9 @@ The app **provides** `bitcoin.node.configure` (handoff). A request may carry
 network it doesn't know is a `bad_request`. Until a status call has answered, the backend can't
 tell whether the node is stopped, so a request waits for one, 6 s at most, and is then answered as
 things stand. A request still waiting when the app unloads is answered `failed`, as is one that
-comes after. The unload waits until `intents_module` has replied to the answer of every request
-the backend took, or the call has timed out. Once the app unloads the backend starts nothing new,
+comes during the unload. The unload waits until `intents_module` has replied to the answer of
+every request the backend took, or the call has timed out. Once it is done, a request is refused:
+the host may tear the backend down before an answer could go out. Once the app unloads the backend starts nothing new,
 not even the start a resync goes on to.
 
 Only the backend answers it, when `intents_module` delivers it (`BitcoindBackend::deliver`). The
