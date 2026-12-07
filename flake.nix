@@ -70,8 +70,9 @@
           touch $out
         '';
 
-      # tests/backend: deliver() through BitcoindBackend itself, against fakes of the SDK the
-      # builder generates, so intents_module can fail or refuse the answer.
+      # tests/backend: BitcoindBackend itself against fakes of the SDK the builder generates:
+      # deliver(), with intents_module failing or refusing the answer, and a settings read that
+      # fails before one succeeds.
       backendTests = system:
         let pkgs = logos-module-builder.inputs.nixpkgs.legacyPackages.${system};
         in pkgs.stdenv.mkDerivation {
@@ -82,7 +83,7 @@
           dontWrapQtApps = true;
           cmakeDir = "../tests/backend";
           doCheck = true;
-          checkPhase = "./deliver_test";
+          checkPhase = "./deliver_test && ./settings_test";
           installPhase = "touch $out";
         };
     in

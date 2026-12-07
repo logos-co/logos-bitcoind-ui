@@ -79,7 +79,20 @@ struct BitcoindModule {
         QMetaObject::invokeMethod(&events, [cb, r] { cb(r); }, Qt::QueuedConnection);
     }
     template <typename... A> void logTailAsyncResult(A&&...) {}
-    template <typename... A> void getConfigAsyncResult(A&&...) {}
+    // Fails the first failConfigReads reads, then answers; counts them in configReads.
+    int failConfigReads = 0;
+    int configReads = 0;
+    template <typename Cb, typename... A> void getConfigAsyncResult(const QString&, Cb cb, A&&...) {
+        ++configReads;
+        logos::AsyncResult<QVariantMap> r;
+        if (failConfigReads > 0) {
+            --failConfigReads;
+            r.error = {"call_failed", "auth token not recognized", "bitcoind_module"};
+        } else {
+            r.value = {{QStringLiteral("dataDir"), QStringLiteral("/data")}};
+        }
+        QMetaObject::invokeMethod(&events, [cb, r] { cb(r); }, Qt::QueuedConnection);
+    }
     template <typename... A> void configureAsyncResult(A&&...) {}
     template <typename... A> void resetDataAsyncResult(A&&...) {}
     template <typename... A> void startAsyncResult(A&&...) {}

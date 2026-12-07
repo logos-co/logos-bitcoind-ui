@@ -8,11 +8,15 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core RemoteObjects Test)
 
 # The backend's own source, built against fakes of the SDK the builder generates (fakes/).
-add_executable(deliver_test
-    deliver_test.cpp
+add_library(backend STATIC
     ../../src/BitcoindBackend.h
     ../../src/BitcoindBackend.cpp)
-qt6_add_repc_sources(deliver_test ../../src/BitcoindBackend.rep)
+qt6_add_repc_sources(backend ../../src/BitcoindBackend.rep)
 # fakes/ first: it stands in for the generated logos_sdk.h. The binary dir has the repc header.
-target_include_directories(deliver_test BEFORE PRIVATE fakes ../../src ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(deliver_test PRIVATE Qt6::Core Qt6::RemoteObjects Qt6::Test)
+target_include_directories(backend BEFORE PUBLIC fakes ../../src ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(backend PUBLIC Qt6::Core Qt6::RemoteObjects)
+
+foreach(test deliver_test settings_test)
+    add_executable(${test} ${test}.cpp)
+    target_link_libraries(${test} PRIVATE backend Qt6::Test)
+endforeach()

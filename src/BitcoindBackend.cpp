@@ -82,8 +82,7 @@ void BitcoindBackend::onContextReady() {
     m_stopClock = new QTimer(this);
     m_stopClock->setInterval(1000);
     connect(m_stopClock, &QTimer::timeout, this, [this] { setStopSecs(int(m_stopSince.elapsed() / 1000)); });
-    loadConfig();
-    poll();
+    poll();  // reads the settings too
 }
 
 void BitcoindBackend::applyStatus(QVariantMap st) {
@@ -107,6 +106,9 @@ void BitcoindBackend::applyStatus(QVariantMap st) {
 
 void BitcoindBackend::poll() {
     if (!isContextReady()) return;
+    // A settings read can fail while the backend comes up, and the form waits for one: ask
+    // again on each poll until they arrive.
+    if (configJson().isEmpty()) loadConfig();
     modules().bitcoind_module.statusAsyncResult([this](logos::AsyncResult<QVariantMap> r) {
         if (!r.ok()) { setState(QStringLiteral("unavailable")); return; }
         applyStatus(r.value);

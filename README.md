@@ -60,7 +60,8 @@ nix build .#lgx
 - **Log:** the last 80 lines of `debug.log`.
 
 The view polls `status()` and the log tail every 2 s, and applies `bitcoindStateChanged` as it
-arrives: the event marks state changes, while blocks and peers move between them.
+arrives: the event marks state changes, while blocks and peers move between them. The settings
+are read on the first poll, and again on each one until a read succeeds: the form waits for them.
 
 ## Backend
 
@@ -89,8 +90,8 @@ which `nix run .#ui-tests` installs beside this app. `nix flake check` (`checks.
 checks that the backend module takes deliveries and that its `metadata.json` provides the hand-off.
 `checks.<system>.backend-tests` (`tests/backend`, in CI) builds `BitcoindBackend` against fakes of
 the SDK the builder generates and drives `deliver()`, with `intents_module` taking, failing and
-refusing the answer, and with requests that come before a status has answered or as the app
-unloads.
+refusing the answer and with requests that come before a status has answered or as the app
+unloads, and fails the first settings read to check that the polls ask again.
 
 ## UI tests
 
