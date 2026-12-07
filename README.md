@@ -60,7 +60,10 @@ nix build .#lgx
 - **Log:** the last 80 lines of `debug.log`.
 
 The view polls `status()` and the log tail every 2 s, and applies `bitcoindStateChanged` as it
-arrives: the event marks state changes, while blocks and peers move between them.
+arrives: the event marks state changes, while blocks and peers move between them. The settings
+are read on the first poll, and again on each one until a read succeeds: the form waits for them.
+One read is out at a time, and a reply from before a switch of network or a save is dropped, so
+a slow read can't reset the form.
 
 ## Backend
 
@@ -73,13 +76,29 @@ its view and `intents_module`. It keeps nothing on disk: the node's data and set
 
 The app **provides** `bitcoin.node.configure` (handoff). A request may carry
 `{"network": "mainnet"}`; if the node is stopped the view switches to that network. A
-network it doesn't know is a `bad_request`.
+network it doesn't know is a `bad_request`. Until a status call has answered, the backend can't
+tell whether the node is stopped, so a request waits for one, 6 s at most, and is then answered as
+things stand. A request still waiting when the app unloads is answered `failed`, as is one that
+comes during the unload. The unload waits until `intents_module` has replied to the answer of
+every request the backend took, or the call has timed out. Once it is done, a request is refused:
+the host may tear the backend down before an answer could go out. Once the app unloads the backend starts nothing new,
+not even the start a resync goes on to.
 
-Through `intents_module` the backend answers it (`BitcoindBackend::deliver`). Until 0.5 the view
-also answers it on Basecamp's QML path, which apps' views ask on: `bitcoin_wallet_ui` does.
+Only the backend answers it, when `intents_module` delivers it (`BitcoindBackend::deliver`). The
+view doesn't answer on Basecamp's QML path, so an app that asks from its view (`logos.request`)
+gets no answer: ask from your backend. CI fails if the view asks or answers an intent itself.
+The answer is sent once. If the call fails, or `intents_module` refuses it because it no longer
+holds the delivery, the backend logs it and doesn't send it again.
+
 `tests/intents.mjs` asks from another app's backend, `tests/fixtures/node_configure_requester`,
 which `nix run .#ui-tests` installs beside this app. `nix flake check` (`checks.<system>.intent-provider`)
 checks that the backend module takes deliveries and that its `metadata.json` provides the hand-off.
+`checks.<system>.backend-tests` (`tests/backend`, in CI) builds `BitcoindBackend` against fakes of
+the SDK the builder generates and drives `deliver()`, with `intents_module` taking, failing and
+refusing the answer and with requests that come before a status has answered or as the app
+unloads, while answers are still out. It fails the first settings read to check that the polls
+ask again, holds reads across polls, a save and switches of network, and unloads with a resync,
+a start or a stop still out.
 
 ## UI tests
 
@@ -104,7 +123,7 @@ against Basecamp 0.4.0's (b632215), the oldest Basecamp the view supports.
 `ci/states.qml` drives the pure `syncState`/`syncLabel` through every status a live node will
 not hold on demand, and the private-sends functions through every `privateSends` mode, the
 switch's notes and what the form saves, and when a resync is offered and the time it quotes; it also checks that the switch and the status row stay
-hidden when the module reports no `privateSends`. CI runs the build, the secret-PROP rule, these three checks and the Windows
+hidden when the module reports no `privateSends`. CI runs the build, the backend tests, the secret-PROP rule, these three checks and the Windows
 cross build. The doctest marks its platforms: on Windows the nix step gives way to staged
 cross builds (Basecamp's `app-standalone-portable`, both `install-portable` trees), and the rest
 runs under Git Bash. Its Windows half passed on Windows 10.0.26200 on 2026-10-11: 21 of 21

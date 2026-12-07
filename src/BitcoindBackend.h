@@ -4,6 +4,7 @@
 #include "rep_BitcoindBackend_source.h"
 
 #include <QElapsedTimer>
+#include <QList>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -28,6 +29,7 @@ public:
 
 protected:
     void onContextReady() override;
+    LogosShutdown aboutToUnload() override;
 
 private:
     void poll();
@@ -35,9 +37,27 @@ private:
     void applyStatus(QVariantMap st);
     void startNetwork();
     void configure(const QString& dispatch, const QString& network);
+    void configureWaiting(bool waited = false);
+    void answer(const QString& dispatch, bool ok, const QString& error, int timeoutMs);
+    void answered();
 
     QTimer* m_poll = nullptr;
     QTimer* m_stopClock = nullptr;
     QElapsedTimer m_stopSince;
     bool m_stopping = false;
+    // Deliveries waiting for the first status that answers, when the node's state is known.
+    struct Waiting { QString dispatch, network; };
+    QList<Waiting> m_waiting;
+    bool m_statusKnown = false;
+    QTimer m_wait;
+    // One settings read at a time. A switch of network or a save makes a newer generation, and a
+    // reply from an older one is dropped.
+    bool m_configReading = false;
+    quint64 m_configGen = 0;
+    // Deliveries taken whose answer intents_module hasn't replied to, or whose call hasn't
+    // failed, yet: the unload waits for them.
+    int m_answering = 0;
+    bool m_unloading = false;    // aboutToUnload() ran: nothing new starts, a delivery is answered failed
+    bool m_unloadWaits = false;  // it returned Asynchronous and unloadFinished() hasn't run
+    bool m_unloadDone = false;   // it returned Synchronous or unloadFinished() ran: deliveries are refused
 };
